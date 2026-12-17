@@ -13,6 +13,7 @@ from __future__ import annotations
 from .job import Job
 
 SEVERITIES = ("critical", "high", "medium", "low")
+NOT_CHECKED = "NOT CHECKED"  # as kit.probe writes it
 
 
 class ReportError(ValueError):
@@ -45,17 +46,24 @@ def summary_table(job: Job, findings_before: list[dict], findings_after: list[di
         mine = [r for r in results if r["kind"] == kind]
         return f"{sum(r['result'] == good for r in mine)} of {len(mine)}"
 
+    def unchecked(results: list[dict]) -> int:
+        return sum(r["result"] == NOT_CHECKED for r in results)
+
     _by_check(job, before, "before")
     _by_check(job, after, "after")
     normal = job.report.get("normal_use", "Normal use")
-    return "\n".join([
+    lines = [
         "| | Before | After |",
         "|---|---|---|",
         f"| Findings from the static check | {_count(findings_before)} | {_count(findings_after)} |",
         f"| Attacks that worked on a live copy | {worked(before, 'attack', 'EXPOSED')} "
         f"| {worked(after, 'attack', 'EXPOSED')} |",
         f"| {_cell(normal)} | {worked(before, 'legit', 'WORKS')} working | {worked(after, 'legit', 'WORKS')} working |",
-    ])
+    ]
+    if unchecked(before) or unchecked(after):
+        # Shown whenever there is one, so "0 attacks worked" is never read as "every attack was stopped".
+        lines.append(f"| Checks that could not be made | {unchecked(before)} | {unchecked(after)} |")
+    return "\n".join(lines)
 
 
 def _same_finding(a: dict, b: dict) -> bool:
@@ -85,9 +93,16 @@ def findings_table(job: Job, findings_before: list[dict], findings_after: list[d
         still_open = any(_same_finding(found, f) for f in findings_after)
         check = wording.get("attack")
         if check:
-            attack = wording.get("did", check) if was[check] == "EXPOSED" else "Tried, and it did not work"
+            if was[check] == "EXPOSED":
+                attack = wording.get("did", check)
+            elif was[check] == NOT_CHECKED:
+                attack = "Could not be checked"
+            else:
+                attack = "Tried, and it did not work"
             if now[check] == "EXPOSED":
                 outcome = "Still exposed"
+            elif now[check] == NOT_CHECKED:
+                outcome = "Not checked"
             elif still_open:
                 outcome = "Still open"
             else:

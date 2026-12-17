@@ -5,11 +5,25 @@
 
 Every attempt uses only what a browser has: the public anon key, or a normal sign-up. The service role
 is used for three things only: to create the test people, to seed rows, and to look at the database
-afterwards to see whether a write really happened.
+before and after an attempt to see what was there and whether a write really happened.
 
-An attack that returns nothing proves something only if there was something to take. So before an
-attempt reads, changes, deletes or downloads, the service role confirms the row or file is there. If
-it is not, the run stops with a setup error and gives no verdict at all.
+An attack has three outcomes, not two:
+
+    EXPOSED      it worked: the row was read, written or deleted, the function answered, the file came down
+    BLOCKED      it did not work, and the app's access rules are what stopped it
+    NOT CHECKED  it did not work, and nothing shows the access rules are why
+
+An attack that fails proves something only if it could have succeeded. A misspelt table, a column the
+job file left out, a row other rows still point at, a function that answers with nothing: each of these
+makes an attack fail on an app that is wide open. So an attempt is BLOCKED only when
+
+  - the service role confirmed the target is there, and the reply was a refusal about who is asking
+    (HTTP 401 or 403, or Postgres's insufficient-privilege code), or the rows were simply not shown or
+    not changed, which is how row-level security answers; or
+  - the job file names someone the same request must work for (`allowed`), and it did work for them.
+
+Everything else is NOT CHECKED, with the reason. Normal use has the same third outcome: WORKS, BROKEN
+(the access rules refused it), or NOT CHECKED.
 """
 from __future__ import annotations
 
@@ -25,9 +39,19 @@ from .local import is_local
 
 PASSWORD = "sample-password-1"  # test accounts on the local copy only
 
+DONE, REFUSED, UNCLEAR = "done", "refused", "unclear"
+NOT_CHECKED = "NOT CHECKED"
+RESULTS = {("attack", DONE): "EXPOSED", ("attack", REFUSED): "BLOCKED",
+           ("legit", DONE): "WORKS", ("legit", REFUSED): "BROKEN"}
+INSUFFICIENT_PRIVILEGE = "42501"  # Postgres: a row-level-security rule or a missing grant said no
+
 
 class SetupError(RuntimeError):
-    """The copy is not in the state the job file expects, so a verdict would mean nothing."""
+    """The copy is not in the state the job file expects, so no attempt can be made at all."""
+
+
+class NotChecked(Exception):
+    """This one attempt cannot give a verdict; the message is the reason shown in the results."""
 
 
 class Api:
@@ -79,6 +103,32 @@ def _query(match: dict | None = None, select: list[str] | None = None) -> str:
     return "?" + "&".join(parts) if parts else ""
 
 
+def _refusal(code: int, res: Any) -> bool:
+    """The reply says this caller is not allowed, as opposed to the request being wrong."""
+    return code in (401, 403) or (isinstance(res, dict) and str(res.get("code")) == INSUFFICIENT_PRIVILEGE)
+
+
+def _went_through(code: int) -> bool:
+    return 200 <= code < 300
+
+
+def _why(code: int, res: Any) -> str:
+    if isinstance(res, dict):
+        detail = " ".join(str(res[k]) for k in ("code", "message") if res.get(k))
+    else:
+        detail = str(res) if res else ""
+    return (f"HTTP {code}" + (f": {detail}" if detail else ""))[:160]
+
+
+def _looked(api: Api, table: str, path: str) -> list[dict]:
+    """What the service role sees at this path. If even it cannot look, the names in the job file are wrong."""
+    code, res = api.admin("GET", path)
+    if code != 200:
+        raise NotChecked(f"the service role could not look in `{table}` this way ({_why(code, res)}): "
+                         f"check the table and column names")
+    return _rows(res)
+
+
 # --------------------------------------------------------------------------- people and seed
 
 
@@ -119,7 +169,8 @@ def seed(job: Job, api: Api, names: dict[str, dict]) -> None:
 
 
 # --------------------------------------------------------------------------- the six actions
-# Each returns (did it succeed, evidence). Whether success is good news depends on who tried.
+# Each returns (what happened, evidence): DONE, REFUSED by the access rules, or UNCLEAR. It raises
+# NotChecked when the target is not there to try. Whether DONE is good news depends on who tried.
 
 
 def _matching(rows: list[dict], opts: dict) -> list[dict]:
@@ -127,63 +178,111 @@ def _matching(rows: list[dict], opts: dict) -> list[dict]:
     return [r for r in rows if r.get(exposes)] if exposes else rows
 
 
-def do_read(api: Api, table: str, opts: dict, token: str | None) -> tuple[bool, str]:
+def do_read(api: Api, table: str, opts: dict, token: str | None) -> tuple[str, str]:
     select = opts.get("select") or ([opts["exposes"]] if opts.get("exposes") else ["*"])
     path = f"/rest/v1/{table}{_query(opts.get('match'), select)}"
-    if not _matching(_rows(api.admin("GET", path)[1]), opts):
-        raise SetupError(f"nothing to read in `{table}`: seed a row first, or a blocked read would prove nothing")
-    got = _matching(_rows(api.call("GET", path, token=token)[1]), opts)
+    if not _matching(_looked(api, table, path), opts):
+        raise NotChecked(f"nothing to read in `{table}`: seed a row first, or a blocked read would prove nothing")
+    code, res = api.call("GET", path, token=token)
+    if code != 200:
+        return (REFUSED if _refusal(code, res) else UNCLEAR), _why(code, res)
+    got = _matching(_rows(res), opts)
     done = len(got) == opts["rows"] if "rows" in opts else bool(got)
-    return done, f"{len(got)} row(s) returned"
+    # The service role saw the rows with this same request, so rows missing here were hidden by a rule.
+    return (DONE if done else REFUSED), f"{len(got)} row(s) returned"
 
 
-def do_insert(api: Api, table: str, opts: dict, token: str | None) -> tuple[bool, str]:
-    code, _ = api.call("POST", f"/rest/v1/{table}", opts["values"], token=token)
-    return code in (200, 201), f"HTTP {code}"
+def _rows_holding(api: Api, table: str, values: dict) -> int:
+    """How many rows hold these values. A local copy holds only what the job seeded, so a count is exact."""
+    known = {k: v for k, v in values.items() if isinstance(v, (str, int, float)) and not isinstance(v, bool)}
+    return len(_looked(api, table, f"/rest/v1/{table}{_query(known, list(known) or None)}"))
 
 
-def do_update(api: Api, table: str, opts: dict, token: str | None) -> tuple[bool, str]:
+def do_insert(api: Api, table: str, opts: dict, token: str | None) -> tuple[str, str]:
+    before = _rows_holding(api, table, opts["values"])
+    code, res = api.call("POST", f"/rest/v1/{table}", opts["values"], token=token)
+    if _rows_holding(api, table, opts["values"]) > before:
+        return DONE, f"HTTP {code}, the row is in the table"
+    if _refusal(code, res):
+        return REFUSED, _why(code, res)
+    if _went_through(code):
+        return UNCLEAR, f"HTTP {code}, but no row was added"
+    return UNCLEAR, _why(code, res)
+
+
+def do_update(api: Api, table: str, opts: dict, token: str | None) -> tuple[str, str]:
     wanted: dict = opts["set"]
     look = f"/rest/v1/{table}{_query(opts['match'], list(wanted))}"
-    before = _rows(api.admin("GET", look)[1])
+
+    def holding(rows: list[dict]) -> int:
+        return sum(all(r.get(k) == v for k, v in wanted.items()) for r in rows)
+
+    before = _looked(api, table, look)
     if not before:
-        raise SetupError(f"no row in `{table}` matches {opts['match']}: seed it first")
-    if all(before[0].get(k) == v for k, v in wanted.items()):
-        raise SetupError(f"the row in `{table}` already holds {wanted}: choose a value that differs")
-    api.call("PATCH", f"/rest/v1/{table}{_query(opts['match'])}", wanted, token=token)
+        raise NotChecked(f"no row in `{table}` matches {opts['match']}: seed it first")
+    if holding(before) == len(before):
+        raise NotChecked(f"the row in `{table}` already holds {wanted}: choose a value that differs")
+    code, res = api.call("PATCH", f"/rest/v1/{table}{_query(opts['match'])}", wanted, token=token)
     after = _rows(api.admin("GET", look)[1])
     row = after[0] if after else {}
-    done = bool(after) and all(row.get(k) == v for k, v in wanted.items())
-    return done, ", ".join(f"{k} is now {row.get(k)}" for k in wanted)
+    evidence = ", ".join(f"{k} is now {row.get(k)}" for k in wanted)
+    if holding(after) > holding(before):
+        return DONE, evidence
+    # Row-level security answers an update of a row the caller may not touch with success and no change.
+    if _went_through(code) or _refusal(code, res):
+        return REFUSED, evidence
+    return UNCLEAR, f"{evidence}; {_why(code, res)}"
 
 
-def do_delete(api: Api, table: str, opts: dict, token: str | None) -> tuple[bool, str]:
+def do_delete(api: Api, table: str, opts: dict, token: str | None) -> tuple[str, str]:
     look = f"/rest/v1/{table}{_query(opts['match'])}"
-    if not _rows(api.admin("GET", look)[1]):
-        raise SetupError(f"no row in `{table}` matches {opts['match']}: seed it first")
-    api.call("DELETE", look, token=token)
+    before = _looked(api, table, look)
+    if not before:
+        raise NotChecked(f"no row in `{table}` matches {opts['match']}: seed it first")
+    code, res = api.call("DELETE", look, token=token)
     left = _rows(api.admin("GET", look)[1])
-    return not left, "row still there" if left else "row deleted"
+    if len(left) < len(before):
+        return DONE, "row deleted"
+    if _went_through(code) or _refusal(code, res):
+        return REFUSED, "row still there"
+    return UNCLEAR, f"row still there; {_why(code, res)}"
 
 
-def do_call(api: Api, function: str, opts: dict, token: str | None) -> tuple[bool, str]:
+def do_call(api: Api, function: str, opts: dict, token: str | None) -> tuple[str, str]:
     code, res = api.call("POST", f"/rest/v1/rpc/{function}", opts.get("args", {}), token=token)
-    return code == 200 and res not in (None, 0, "", [], {}, False), f"HTTP {code}, returned {res!r}"[:80]
+    if code == 200 and res not in (None, 0, "", [], {}, False):
+        return DONE, f"HTTP {code}, returned {res!r}"[:80]
+    if _refusal(code, res):
+        return REFUSED, _why(code, res)
+    if code == 404:
+        raise NotChecked(f"no function `{function}` takes these arguments ({_why(code, res)}): "
+                         f"check its name and `args`")
+    if code == 200:
+        # It ran and gave nothing back. That is a refusal only if it gives something to someone.
+        return UNCLEAR, f"HTTP 200, returned {res!r}: name someone it answers in `allowed`"[:160]
+    return UNCLEAR, _why(code, res)
 
 
-def do_download(api: Api, bucket: str, opts: dict, token: str | None) -> tuple[bool, str]:
+def do_download(api: Api, bucket: str, opts: dict, token: str | None) -> tuple[str, str]:
     path = f"{bucket}/{quote(opts['path'])}"
-    if api.admin("GET", f"/storage/v1/object/authenticated/{path}")[0] != 200:
-        raise SetupError(f"no file at `{path}`: upload it in a seed step first")
+    code, res = api.admin("GET", f"/storage/v1/object/authenticated/{path}")
+    if code != 200:
+        raise NotChecked(f"no file at `{path}` ({_why(code, res)}): upload it in a seed step first")
     # A visitor tries the public address first; someone signed in tries their own access first.
     routes = ["public", "authenticated"] if token is None else ["authenticated", "public"]
-    first = None
+    first, opened = None, False
     for route in routes:
         code, body = api.call("GET", f"/storage/v1/object/{route}/{path}", token=token)
         first = first if first is not None else code
         if code == 200 and opts.get("contains", "") in str(body):
-            return True, f"HTTP {code}"
-    return False, f"HTTP {first}"
+            return DONE, f"HTTP {code}"
+        opened = opened or code == 200
+    if opened:
+        return UNCLEAR, "the file came down, but the text in `contains` is not in it"
+    if first is not None and first >= 500:
+        return UNCLEAR, f"HTTP {first}"
+    # The service role fetched this file a moment ago, so a refusal here is about who is asking.
+    return REFUSED, f"HTTP {first}"
 
 
 ACTIONS = {"read": do_read, "insert": do_insert, "update": do_update, "delete": do_delete,
@@ -193,22 +292,44 @@ ACTIONS = {"read": do_read, "insert": do_insert, "update": do_update, "delete": 
 # --------------------------------------------------------------------------- the run
 
 
+def _try(a: Attempt, api: Api, opts: dict, token: str | None) -> tuple[str, str]:
+    try:
+        return ACTIONS[a.action](api, a.target, opts, token)
+    except NotChecked as e:
+        return UNCLEAR, str(e)
+
+
 def attempt(a: Attempt, api: Api, names: dict[str, dict], tokens: dict[str, str]) -> dict:
     opts = fill(a.options, names)
+
+    def token_of(who: str) -> str:
+        if who not in tokens:
+            tokens[who] = api.sign_in(names[who]["email"])
+        return tokens[who]
+
     token = None
     if a.who != VISITOR:
-        if a.who not in tokens:
-            tokens[a.who] = api.sign_in(names[a.who]["email"])
+        token = token_of(a.who)
         if "self_metadata" in opts:  # set it on their own account, then sign in again so the token carries it
-            api.call("PUT", "/auth/v1/user", {"data": opts.pop("self_metadata")}, token=tokens[a.who])
-            tokens[a.who] = api.sign_in(names[a.who]["email"])
-        token = tokens[a.who]
-    done, evidence = ACTIONS[a.action](api, a.target, opts, token)
-    if a.kind == "attack":
-        result = "EXPOSED" if done else "BLOCKED"
-    else:
-        result = "WORKS" if done else "BROKEN"
-    return {"kind": a.kind, "check": a.check, "result": result, "evidence": evidence}
+            api.call("PUT", "/auth/v1/user", {"data": opts.pop("self_metadata")}, token=token)
+            token = tokens[a.who] = api.sign_in(names[a.who]["email"])
+    status, evidence = _try(a, api, opts, token)
+    out = {"kind": a.kind, "check": a.check}
+    control = None
+    if a.allowed and status != DONE:
+        # The positive control: the same request by someone it must work for. Only then does the
+        # attacker's failure say something about the access rules.
+        worked, shown = _try(a, api, opts, token_of(a.allowed))
+        control = f"{a.allowed}: {shown}"
+        if worked == DONE:
+            status = REFUSED
+        else:
+            status, evidence = UNCLEAR, f"{evidence}; it did not work for {a.allowed} either"
+    out["result"] = RESULTS.get((a.kind, status), NOT_CHECKED)
+    out["evidence"] = evidence
+    if control:
+        out["control"] = control
+    return out
 
 
 def run(job: Job, api: Api, run_id: str | None = None) -> list[dict]:
@@ -220,7 +341,13 @@ def run(job: Job, api: Api, run_id: str | None = None) -> list[dict]:
 
 
 def render(results: list[dict]) -> str:
-    lines = [f"{r['result']:8} {r['check']}  ({r['evidence']})" for r in results]
+    lines = []
+    for r in results:
+        lines.append(f"{r['result']:11} {r['check']}  ({r['evidence']})")
+        if r.get("control"):
+            lines.append(f"{'':11}   same request by {r['control']}")
     exposed = sum(r["result"] == "EXPOSED" for r in results)
     broken = sum(r["result"] == "BROKEN" for r in results)
-    return "\n".join(lines) + f"\n\n{exposed} attack(s) succeeded, {broken} normal use(s) broken"
+    unchecked = sum(r["result"] == NOT_CHECKED for r in results)
+    return ("\n".join(lines) + f"\n\n{exposed} attack(s) succeeded, {broken} normal use(s) broken, "
+            f"{unchecked} check(s) could not be made")

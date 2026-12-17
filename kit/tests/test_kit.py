@@ -90,31 +90,168 @@ def test_visitor_attempts_carry_no_account():
     assert "visitor" in reads
 
 
-def test_a_read_with_nothing_seeded_stops_instead_of_reporting_blocked():
-    job = parse({"attack": [{"check": "x", "as": "visitor", "read": "bookings", "exposes": "passport_number"}]})
-    with pytest.raises(probe.SetupError, match="nothing to read"):
-        probe.run(job, FakeSupabase(open_to_all=False), run_id="test")
+def one(job: dict, fake: FakeSupabase) -> dict:
+    [result] = probe.run(parse(job), fake, run_id="test")
+    return result
 
 
-def test_a_delete_of_a_missing_row_stops_instead_of_reporting_exposed():
-    job = parse({"people": {"mallory": {}},
-                 "attack": [{"check": "x", "as": "mallory", "delete": "messages", "match": {"id": 99}}]})
-    with pytest.raises(probe.SetupError, match="no row"):
-        probe.run(job, FakeSupabase(), run_id="test")
+def test_a_read_with_nothing_seeded_is_not_checked_instead_of_blocked():
+    job = {"attack": [{"check": "x", "as": "visitor", "read": "bookings", "exposes": "passport_number"}]}
+    result = one(job, FakeSupabase(open_to_all=False))
+    assert result["result"] == "NOT CHECKED" and "nothing to read" in result["evidence"]
 
 
-def test_an_update_to_the_value_already_there_stops():
-    job = parse({"people": {"mallory": {}},
-                 "attack": [{"check": "x", "as": "mallory", "update": "profiles",
-                             "match": {"id": "{mallory.id}"}, "set": {"role": "client"}}]})
-    with pytest.raises(probe.SetupError, match="already holds"):
-        probe.run(job, FakeSupabase(), run_id="test")
+def test_a_delete_of_a_missing_row_is_not_checked_instead_of_exposed():
+    job = {"people": {"mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "delete": "messages", "match": {"id": 99}}]}
+    result = one(job, FakeSupabase())
+    assert result["result"] == "NOT CHECKED" and "no row" in result["evidence"]
 
 
-def test_a_download_of_a_missing_file_stops():
-    job = parse({"attack": [{"check": "x", "as": "visitor", "download": "passports", "path": "a.txt"}]})
-    with pytest.raises(probe.SetupError, match="no file"):
-        probe.run(job, FakeSupabase(), run_id="test")
+def test_an_update_to_the_value_already_there_is_not_checked():
+    job = {"people": {"mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "update": "profiles",
+                       "match": {"id": "{mallory.id}"}, "set": {"role": "client"}}]}
+    result = one(job, FakeSupabase())
+    assert result["result"] == "NOT CHECKED" and "already holds" in result["evidence"]
+
+
+def test_a_download_of_a_missing_file_is_not_checked():
+    job = {"attack": [{"check": "x", "as": "visitor", "download": "passports", "path": "a.txt"}]}
+    result = one(job, FakeSupabase())
+    assert result["result"] == "NOT CHECKED" and "no file" in result["evidence"]
+
+
+def test_a_normal_use_whose_target_is_missing_is_not_checked_not_broken():
+    job = {"people": {"ben": {}}, "normal_use": [{"check": "x", "as": "ben", "read": "bookings", "rows": 1}]}
+    assert one(job, FakeSupabase())["result"] == "NOT CHECKED"
+
+
+# An attack that did not work is BLOCKED only when the app's access rules are what stopped it.
+# Each case below came out BLOCKED before the kit told the two apart.
+
+
+def test_an_insert_into_a_table_that_does_not_exist_is_not_checked():
+    job = {"people": {"mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "insert": "mesages", "values": {"body": "hi"}}]}
+    result = one(job, FakeSupabase(missing=("mesages",)))
+    assert result["result"] == "NOT CHECKED" and "404" in result["evidence"]
+
+
+def test_a_call_to_a_function_that_does_not_exist_is_not_checked():
+    job = {"attack": [{"check": "x", "as": "visitor", "call": "advisor_revenu"}]}
+    result = one(job, FakeSupabase(open_to_all=False, missing=("advisor_revenu",)))
+    assert result["result"] == "NOT CHECKED" and "404" in result["evidence"]
+
+
+def test_an_insert_refused_for_a_reason_that_is_not_access_is_not_checked():
+    # The rules would let the row in; a NOT NULL column left out of the job file keeps it out.
+    refuse = {("POST", "messages"): (400, {"code": "23502", "message": 'null value in column "body"'})}
+    job = {"people": {"mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "insert": "messages", "values": {"sender_id": "{mallory.id}"}}]}
+    result = one(job, FakeSupabase(refuse=refuse))
+    assert result["result"] == "NOT CHECKED" and "23502" in result["evidence"]
+
+
+def test_a_delete_refused_because_other_rows_point_at_the_row_is_not_checked():
+    refuse = {("DELETE", "bookings"): (409, {"code": "23503", "message": "violates foreign key constraint"})}
+    job = {"people": {"mallory": {}},
+           "seed": [{"insert": "bookings", "name": "booking", "values": {"destination": "Lisbon"}}],
+           "attack": [{"check": "x", "as": "mallory", "delete": "bookings", "match": {"id": "{booking.id}"}}]}
+    result = one(job, FakeSupabase(refuse=refuse))
+    assert result["result"] == "NOT CHECKED" and "23503" in result["evidence"]
+
+
+def test_an_update_refused_for_a_bad_value_is_not_checked():
+    refuse = {("PATCH", "profiles"): (400, {"code": "23514", "message": "violates check constraint"})}
+    job = {"people": {"mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "update": "profiles",
+                       "match": {"id": "{mallory.id}"}, "set": {"role": "superuser"}}]}
+    result = one(job, FakeSupabase(refuse=refuse))
+    assert result["result"] == "NOT CHECKED" and "23514" in result["evidence"]
+
+
+def test_an_insert_is_judged_by_the_database_not_by_the_reply():
+    # The reply says 201 and no row is in the table: that is not an exposure, and not a refusal either.
+    job = {"people": {"mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "insert": "messages", "values": {"body": "hi"}}]}
+    result = one(job, FakeSupabase(refuse={("POST", "messages"): (201, None)}))
+    assert result["result"] == "NOT CHECKED"
+
+
+# --------------------------------------------------------------------------- the positive control
+
+
+def revenue(who: str) -> int:
+    return 245000 if who.startswith("token-of-ava.") else 0
+
+
+def test_a_call_that_answers_with_nothing_is_blocked_only_if_it_works_for_someone():
+    job = {"people": {"ava": {}, "mallory": {}},
+           "attack": [{"check": "x", "as": "mallory", "call": "advisor_revenue"}]}
+    assert one(job, FakeSupabase(rpc={"advisor_revenue": revenue}))["result"] == "NOT CHECKED"
+    job["attack"][0]["allowed"] = "ava"
+    result = one(job, FakeSupabase(rpc={"advisor_revenue": revenue}))
+    assert result["result"] == "BLOCKED" and result["control"].startswith("ava: HTTP 200, returned 245000")
+
+
+TENANTS = {"people": {"alice": {}, "bob": {}},
+           "seed": [{"insert": "invoices", "values": {"org": "acme", "amount": 5}}],
+           "attack": [{"check": "x", "as": "bob", "read": "invoices", "match": {"org": "acme"}, "allowed": "alice"}]}
+
+
+def test_with_allowed_an_attack_is_blocked_only_if_the_same_request_works_for_that_person():
+    result = one(TENANTS, FakeSupabase(open_to_all=False, open_to=("alice",)))
+    assert (result["result"], result["control"]) == ("BLOCKED", "alice: 1 row(s) returned")
+    # A rule that shuts everyone out also stops the attacker, and shows nothing about the request.
+    result = one(TENANTS, FakeSupabase(open_to_all=False))
+    assert result["result"] == "NOT CHECKED" and "alice" in result["evidence"]
+
+
+def test_an_attack_that_worked_does_not_run_the_control():
+    fake = FakeSupabase()
+    result = one(TENANTS, fake)
+    assert result["result"] == "EXPOSED" and "control" not in result
+    assert not any(who.startswith("token-of-alice.") for who, _, _ in fake.calls)
+
+
+def test_allowed_must_be_another_listed_person_and_only_on_an_attack():
+    people = {"ava": {}, "ben": {}}
+    with pytest.raises(JobError, match="`allowed` must be"):
+        parse({"people": people, "attack": [{"check": "x", "as": "ben", "read": "t", "allowed": "carol"}]})
+    with pytest.raises(JobError, match="`allowed` must be"):
+        parse({"people": people, "attack": [{"check": "x", "as": "ben", "read": "t", "allowed": "ben"}]})
+    with pytest.raises(JobError, match="unknown key"):
+        parse({"people": people, "normal_use": [{"check": "x", "as": "ben", "read": "t", "allowed": "ava"}]})
+
+
+# --------------------------------------------------------------------------- the command's exit code
+
+
+def probe_command(monkeypatch, tmp_path, fake: FakeSupabase, *flags: str) -> int:
+    from kit.__main__ import main
+    job = tmp_path / "job.toml"
+    job.write_text('[[attack]]\ncheck = "x"\nas = "visitor"\ncall = "nope"\n', encoding="utf-8")
+    monkeypatch.setattr(local, "env", lambda project: {"API_URL": fake.url, "ANON_KEY": ANON, "SERVICE_ROLE_KEY": SERVICE})
+    monkeypatch.setattr(probe, "Api", lambda url, anon, service: fake)
+    return main(["probe", str(job), "--project", str(tmp_path), *flags])
+
+
+def test_expect_clean_fails_on_a_check_that_was_not_made(monkeypatch, tmp_path):
+    fake = FakeSupabase(open_to_all=False, missing=("nope",))
+    assert probe_command(monkeypatch, tmp_path, fake) == 0
+    assert probe_command(monkeypatch, tmp_path, fake, "--expect-clean") == 1
+
+
+def test_expect_compares_the_run_with_the_outcomes_written_down(monkeypatch, tmp_path, capsys):
+    fake = FakeSupabase(open_to_all=False, missing=("nope",))
+    expected = tmp_path / "expected.json"
+    expected.write_text('[{"check": "x", "result": "NOT CHECKED"}]', encoding="utf-8")
+    assert probe_command(monkeypatch, tmp_path, fake, "--expect", str(expected)) == 0
+    expected.write_text('[{"check": "x", "result": "BLOCKED"}, {"check": "y", "result": "EXPOSED"}]', encoding="utf-8")
+    assert probe_command(monkeypatch, tmp_path, fake, "--expect", str(expected)) == 1
+    err = capsys.readouterr().err
+    assert "x: expected BLOCKED, got NOT CHECKED" in err and "y: expected EXPOSED, got no such check" in err
 
 
 def test_a_write_is_judged_by_the_database_not_by_the_reply():
@@ -197,3 +334,11 @@ def test_an_attack_that_still_works_after_the_fix_is_shown_as_exposed():
 def test_results_from_a_different_job_file_are_refused():
     with pytest.raises(report.ReportError, match="cannot be compared"):
         report.summary_table(load(JOB), [], [], recorded("before.json")[:-1], recorded("after.json"))
+
+
+def test_a_check_that_was_not_made_is_shown_in_the_report():
+    after = recorded("after.json")
+    after[1] = {**after[1], "result": "NOT CHECKED"}  # passport numbers: the attack could not be judged
+    args = (load(JOB), recorded("findings-before.json"), [], recorded("before.json"), after)
+    assert report.findings_table(*args).splitlines()[2].endswith("| Not checked |")
+    assert "| Checks that could not be made | 0 | 1 |" in report.summary_table(*args)

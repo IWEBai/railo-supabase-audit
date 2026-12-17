@@ -25,6 +25,20 @@ report. The same file runs before and after the fixes, so the two results can be
 
 Every attempt has exactly one action: read, insert, update, delete (a table), call (a function) or
 download (a storage bucket). An unknown key is an error, because a misspelt key would quietly weaken a check.
+
+An attack may name the person the same request must work for:
+
+    [[attack]]
+    check = "A member of another organisation reads Acme's invoices"
+    as = "bob"
+    read = "invoices"
+    match = { org_id = "{acme.id}" }
+    allowed = "alice"                      # a member of Acme
+
+If Bob's read fails, Alice makes the same read. The attack is BLOCKED only if hers works; if hers fails
+too, the request itself may be wrong, or the rule shuts everyone out, and the result is NOT CHECKED.
+The control runs straight after the attack and really does what it says, so a controlled delete removes
+the row: seed a row of its own for it, or list it last.
 """
 from __future__ import annotations
 
@@ -67,6 +81,7 @@ class Attempt:
     action: str
     target: str  # table, function or bucket
     options: dict = field(default_factory=dict)
+    allowed: str | None = None  # attacks only: the person the same request must work for
 
 
 @dataclass
@@ -107,11 +122,16 @@ def _attempt(entry: dict, kind: str, table: str, i: int, people: dict) -> Attemp
     if not isinstance(who, str) or (who != VISITOR and who not in people):
         raise JobError(f"{where}: `as` must be \"{VISITOR}\" or one of {sorted(people)}; got {who!r}")
     action = _one_action(entry, ACTIONS, where)
-    _check_keys(entry, action, ACTIONS, {"check", "as", "self_metadata"}, where)
+    extra = {"check", "as", "self_metadata"} | ({"allowed"} if kind == "attack" else set())
+    _check_keys(entry, action, ACTIONS, extra, where)
     if "self_metadata" in entry and who == VISITOR:
         raise JobError(f"{where}: a visitor has no account, so `self_metadata` needs a person in `as`")
-    options = {k: v for k, v in entry.items() if k not in ("check", "as", action)}
-    return Attempt(kind, check, who, action, entry[action], options)
+    allowed = entry.get("allowed")
+    if allowed is not None and (allowed not in people or allowed == who):
+        raise JobError(f"{where}: `allowed` must be one of {sorted(set(people) - {who})}, the person the same "
+                       f"request must work for; got {allowed!r}")
+    options = {k: v for k, v in entry.items() if k not in ("check", "as", "allowed", action)}
+    return Attempt(kind, check, who, action, entry[action], options, allowed)
 
 
 def parse(data: dict) -> Job:
