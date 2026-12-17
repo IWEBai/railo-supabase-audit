@@ -59,3 +59,7 @@ A job file is plain TOML; `kit/job.py` describes every key, and a misspelt key i
 Test only projects the client owns, with written permission. Never run attacks against a hosted
 project: `copy` and `probe` refuse any address that is not on this machine. Client job files and
 copies of client apps stay out of this repository (`jobs/` and `work/` are ignored by git).
+
+## Licence
+
+Apache License 2.0, see [LICENSE](LICENSE). Client job files and copies of client apps never go in this repository (see `.gitignore`).
