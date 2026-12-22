@@ -1,8 +1,16 @@
 """A tiny in-memory stand-in for a local Supabase, for tests that must not need Docker.
 
 It has two moods. Open: every request is allowed, like an app with no access rules. Closed: only the
-service role gets through, like an app locked so hard its own users are shut out. Real access rules
-are tested against a real local Supabase, not here.
+service role gets through, like an app locked so hard its own users are shut out. Three switches make
+the cases in between:
+
+    open_to   people (by job-file name) who are let through even when the app is closed
+    missing   tables and functions that do not exist: everyone gets HTTP 404, as PostgREST answers
+    refuse    {(method, table): (status, body)}: the reply to a request that the access rules would
+              have allowed, for a failure that is not about who is asking (a NOT NULL column left out,
+              a row other rows still point at)
+
+Real access rules are tested against a real local Supabase, not here.
 """
 from __future__ import annotations
 
@@ -11,14 +19,19 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 SERVICE = "service-key"
 ANON = "anon-key"
+DENIED = {"code": "42501", "message": "new row violates row-level security policy"}
 
 
 class FakeSupabase:
     url = "http://127.0.0.1:54321"
 
-    def __init__(self, open_to_all: bool = True, rpc: dict | None = None):
+    def __init__(self, open_to_all: bool = True, rpc: dict | None = None, open_to: tuple[str, ...] = (),
+                 missing: tuple[str, ...] = (), refuse: dict | None = None):
         self.open = open_to_all
         self.rpc = rpc or {}
+        self.open_to = open_to
+        self.missing = set(missing)
+        self.refuse = refuse or {}
         self.tables: dict[str, list[dict]] = {}
         self.files: dict[str, bytes] = {}
         self.users: dict[str, dict] = {}
@@ -29,7 +42,7 @@ class FakeSupabase:
     def call(self, method, path, body=None, token=None, key=None, extra=None):
         who = "service" if key == SERVICE else (token or "visitor")
         self.calls.append((who, method, path))
-        return self._route(method, path, body, who == "service", extra or {})
+        return self._route(method, path, body, who, extra or {})
 
     def admin(self, method, path, body=None, extra=None):
         return self.call(method, path, body, key=SERVICE, extra=extra)
@@ -37,7 +50,10 @@ class FakeSupabase:
     def sign_in(self, email):
         return f"token-of-{email}-{next(self._ids)}"
 
-    def _route(self, method, path, body, trusted, extra):
+    def _allowed(self, who: str) -> bool:
+        return who == "service" or self.open or any(who.startswith(f"token-of-{name}.") for name in self.open_to)
+
+    def _route(self, method, path, body, who, extra):
         parts = urlsplit(path)
         if parts.path == "/auth/v1/admin/users":
             user = {"id": f"user-{next(self._ids)}", "email": body["email"]}
@@ -48,11 +64,20 @@ class FakeSupabase:
             return 200, user
         if parts.path == "/auth/v1/user":
             return 200, {}
-        allowed = trusted or self.open
+        allowed = self._allowed(who)
         if parts.path.startswith("/rest/v1/rpc/"):
-            return (200, self.rpc.get(parts.path.rsplit("/", 1)[1])) if allowed else (401, {"message": "denied"})
+            name = parts.path.rsplit("/", 1)[1]
+            if name in self.missing:
+                return 404, {"code": "PGRST202", "message": f"Could not find the function public.{name}"}
+            if not allowed:
+                return 401, DENIED
+            answer = self.rpc.get(name)
+            return 200, answer(who) if callable(answer) else answer
         if parts.path.startswith("/rest/v1/"):
-            return self._table(method, parts.path.rsplit("/", 1)[1], parts.query, body, allowed, extra)
+            table = parts.path.rsplit("/", 1)[1]
+            if table in self.missing:
+                return 404, {"code": "PGRST205", "message": f"Could not find the table 'public.{table}'"}
+            return self._table(method, table, parts.query, body, allowed, extra)
         if parts.path.startswith("/storage/v1/object/"):
             name = unquote(parts.path[len("/storage/v1/object/"):])
             for route in ("public/", "authenticated/"):
@@ -75,9 +100,11 @@ class FakeSupabase:
             if not allowed:
                 return 200, []
             return 200, [r if columns in (None, ["*"]) else {c: r.get(c) for c in columns} for r in hits]
+        if allowed and (method, table) in self.refuse:
+            return self.refuse[(method, table)]
         if method == "POST":
             if not allowed:
-                return 403, {"message": "denied"}
+                return 403, DENIED
             row = {"id": next(self._ids), **body}
             rows.append(row)
             return 201, [row] if "return=representation" in extra.get("Prefer", "") else None

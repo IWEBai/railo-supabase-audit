@@ -4,7 +4,8 @@
     python -m kit probe <job.toml> --project <project> run the attacks and normal-use checks on the copy
     python -m kit report <job.toml> --findings-before ... --findings-after ... --before ... --after ...
 
-Exit code: 0 = done, 1 = `probe --expect-clean` found an attack that worked or a normal use that broke,
+Exit code: 0 = done; 1 = `probe --expect-clean` found an attack that worked, a normal use that broke or
+a check that could not be made, or `probe --expect <file>` got an outcome the file does not list;
 2 = a usage or setup error.
 """
 from __future__ import annotations
@@ -47,8 +48,20 @@ def cmd_probe(args: argparse.Namespace) -> int:
     if args.out:
         args.out.write_text(as_json, encoding="utf-8", newline="\n")
     print(as_json if args.json else probe.render(results), end="" if args.json else "\n")
-    bad = any(r["result"] in ("EXPOSED", "BROKEN") for r in results)
-    return 1 if args.expect_clean and bad else 0
+    # A check that could not be made is not a pass: it fails --expect-clean like an attack that worked.
+    bad = args.expect_clean and any(r["result"] in ("EXPOSED", "BROKEN", probe.NOT_CHECKED) for r in results)
+    differences = _differences(results, _read_json(args.expect)) if args.expect else []
+    for line in differences:
+        print(line, file=sys.stderr)
+    return 1 if bad or differences else 0
+
+
+def _differences(results: list[dict], expected: list[dict]) -> list[str]:
+    """Where a run departs from the outcomes written down for it, check by check."""
+    want = {e["check"]: e["result"] for e in expected}
+    got = {r["check"]: r["result"] for r in results}
+    lines = [f"{c}: expected {want[c]}, got {got.get(c, 'no such check')}" for c in want if got.get(c) != want[c]]
+    return lines + [f"{c}: got {got[c]}, and the expected file does not list it" for c in got if c not in want]
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -74,7 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--project", type=Path, required=True, help="the app's folder, already started with `copy`")
     p.add_argument("--json", action="store_true", help="print the results as JSON")
     p.add_argument("--out", type=Path, help="also write the results to this file as JSON")
-    p.add_argument("--expect-clean", action="store_true", help="exit 1 if an attack worked or a normal use broke")
+    p.add_argument("--expect-clean", action="store_true",
+                   help="exit 1 if an attack worked, a normal use broke or a check could not be made")
+    p.add_argument("--expect", type=Path, metavar="FILE",
+                   help="exit 1 unless every check ends as this JSON file lists it (check, result)")
     p.set_defaults(run=cmd_probe)
 
     p = sub.add_parser("report", help="build the report's tables from recorded results")
