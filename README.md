@@ -8,7 +8,7 @@ or by hand: the checker, a deliberately insecure sample app, its fixed version, 
 - `checker/supabase_audit.py` — static checker, standard library only. `python checker/supabase_audit.py <project>`.
   Rules SB001–SB012: RLS off, open policies, writes as anyone, privileged columns users can edit,
   metadata-based admin checks, security-definer functions, public buckets, service-role keys in
-  frontend code or committed, and edge functions without a login.
+  frontend code or committed, and edge functions without a login or webhooks without a signature check.
 - `checker/selfcheck.sql` — five read-only queries an app owner can paste into the Supabase SQL editor.
 - `kit/` — the tools that turn an audit into proof (below). Standard library only, Python 3.11 or newer.
 - `jobs/tripnest.toml` — the sample's job file: the test people, the rows to seed, the attacks, the
