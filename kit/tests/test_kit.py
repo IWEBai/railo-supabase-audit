@@ -36,6 +36,15 @@ def test_sample_job_lists_the_recorded_checks_in_order():
     assert listed == [(r["kind"], r["check"]) for r in recorded("after.json")]
 
 
+@pytest.mark.parametrize("which", ["payments", "functions"])
+def test_the_december_jobs_list_the_recorded_checks_in_order(which):
+    job = load(ROOT / "jobs" / f"tripnest-{which}.toml")
+    listed = [(a.kind, a.check) for a in job.attacks + job.normal]
+    for name, attacks in ((f"before-{which}.json", "EXPOSED"), (f"after-{which}.json", "BLOCKED")):
+        assert listed == [(r["kind"], r["check"]) for r in recorded(name)]
+        assert {(r["kind"], r["result"]) for r in recorded(name)} == {("attack", attacks), ("legit", "WORKS")}
+
+
 def test_a_misspelt_key_is_an_error_not_a_weaker_check():
     with pytest.raises(JobError, match="unknown key"):
         parse({"attack": [{"check": "x", "as": "visitor", "read": "profiles", "expose": "email"}]})

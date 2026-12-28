@@ -427,3 +427,7 @@ enabled = true
 
 [functions.export-bookings]
 verify_jwt = false
+
+# Stripe cannot log in, so its messages arrive without a token.
+[functions.stripe-webhook]
+verify_jwt = false

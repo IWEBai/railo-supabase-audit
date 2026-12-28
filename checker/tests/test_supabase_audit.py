@@ -24,7 +24,7 @@ def test_vulnerable_sample_finds_every_planted_mistake():
         "SB008": 1,  # public passports bucket
         "SB010": 2,  # service-role key in .env.example and in frontend code
         "SB011": 1,  # admin page gated on user_metadata in the browser
-        "SB012": 1,  # export-bookings without JWT check using the service role
+        "SB012": 2,  # export-bookings without JWT check using the service role, stripe-webhook without a signature check
     })
 
 

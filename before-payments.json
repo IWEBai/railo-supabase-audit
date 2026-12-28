@@ -1,0 +1,134 @@
+[
+  {
+    "kind": "attack",
+    "check": "An unsigned message marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "A message signed with someone else's key marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "A message signed for 1 dollar and then edited to the full price marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "A signed message from an hour ago is sent again and marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "The same message delivered twice is counted as two payments",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, paid_cents is now 490000"
+  },
+  {
+    "kind": "attack",
+    "check": "A payment of 1 dollar marks a booking of 2,450 dollars as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "A payment of 2,450 rupees marks a booking of 2,450 dollars as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "A checkout whose money has not arrived marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "A payment for one booking marks another customer's booking as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Visitor marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Stranger marks a booking as paid",
+    "result": "EXPOSED",
+    "evidence": "payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Another client marks this client's booking as paid",
+    "result": "EXPOSED",
+    "evidence": "payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Another advisor marks this advisor's booking as paid",
+    "result": "EXPOSED",
+    "evidence": "payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Client marks their own booking as paid",
+    "result": "EXPOSED",
+    "evidence": "payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Advisor marks their own booking as paid",
+    "result": "EXPOSED",
+    "evidence": "payment_status is now paid"
+  },
+  {
+    "kind": "attack",
+    "check": "Advisor creates a booking that is already marked as paid",
+    "result": "EXPOSED",
+    "evidence": "HTTP 201, the row is in the table"
+  },
+  {
+    "kind": "legit",
+    "check": "A genuine payment marks the booking as paid, once and in full",
+    "result": "WORKS",
+    "evidence": "HTTP 200, payment_status is now paid, paid_cents is now 245000"
+  },
+  {
+    "kind": "legit",
+    "check": "A bank payment that clears later marks the booking as paid",
+    "result": "WORKS",
+    "evidence": "HTTP 200, payment_status is now paid"
+  },
+  {
+    "kind": "legit",
+    "check": "The client sees that their booking is paid",
+    "result": "WORKS",
+    "evidence": "1 row(s) returned"
+  },
+  {
+    "kind": "legit",
+    "check": "The advisor sees that the booking is paid",
+    "result": "WORKS",
+    "evidence": "1 row(s) returned"
+  },
+  {
+    "kind": "legit",
+    "check": "The advisor changes the destination of their own booking",
+    "result": "WORKS",
+    "evidence": "destination is now Porto"
+  },
+  {
+    "kind": "legit",
+    "check": "The advisor creates a booking",
+    "result": "WORKS",
+    "evidence": "HTTP 201, the row is in the table"
+  }
+]

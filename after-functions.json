@@ -1,0 +1,81 @@
+[
+  {
+    "kind": "attack",
+    "check": "Visitor downloads every booking with its passport number through the export",
+    "result": "BLOCKED",
+    "evidence": "HTTP 403: Forbidden",
+    "control": "olive: HTTP 200, the reply holds 'X0000000'"
+  },
+  {
+    "kind": "attack",
+    "check": "A stranger who signs up downloads every booking through the export",
+    "result": "BLOCKED",
+    "evidence": "HTTP 403: Forbidden",
+    "control": "olive: HTTP 200, the reply holds 'X0000000'"
+  },
+  {
+    "kind": "attack",
+    "check": "A client downloads every booking through the export",
+    "result": "BLOCKED",
+    "evidence": "HTTP 403: Forbidden",
+    "control": "olive: HTTP 200, the reply holds 'X0000000'"
+  },
+  {
+    "kind": "attack",
+    "check": "An advisor downloads other advisors' bookings through the export",
+    "result": "BLOCKED",
+    "evidence": "HTTP 403: Forbidden",
+    "control": "olive: HTTP 200, the reply holds 'X0000000'"
+  },
+  {
+    "kind": "attack",
+    "check": "A stranger sets is_admin on their own account and downloads the export",
+    "result": "BLOCKED",
+    "evidence": "HTTP 403: Forbidden",
+    "control": "olive: HTTP 200, the reply holds 'X0000000'"
+  },
+  {
+    "kind": "attack",
+    "check": "Visitor opens a checkout for someone's booking",
+    "result": "BLOCKED",
+    "evidence": "HTTP 401: Sign in first",
+    "control": "ben: HTTP 200, the reply holds 'checkout.stripe.com/c/pay/'"
+  },
+  {
+    "kind": "attack",
+    "check": "Another client opens a checkout for this client's booking",
+    "result": "BLOCKED",
+    "evidence": "HTTP 404: Booking not found; the reply does not hold 'checkout.stripe.com/c/pay/'",
+    "control": "ben: HTTP 200, the reply holds 'checkout.stripe.com/c/pay/'"
+  },
+  {
+    "kind": "attack",
+    "check": "Client sets the price of their own checkout to 1 dollar",
+    "result": "BLOCKED",
+    "evidence": "HTTP 200, the reply holds 'amount=245000&'"
+  },
+  {
+    "kind": "attack",
+    "check": "A checkout opens for a booking that is already paid",
+    "result": "BLOCKED",
+    "evidence": "HTTP 409, the reply holds 'already paid'"
+  },
+  {
+    "kind": "legit",
+    "check": "The office downloads the export",
+    "result": "WORKS",
+    "evidence": "HTTP 200, the reply holds 'Lisbon,X0000000,245000'"
+  },
+  {
+    "kind": "legit",
+    "check": "The client opens a checkout for their own booking at the full price",
+    "result": "WORKS",
+    "evidence": "HTTP 200, the reply holds 'amount=245000&'"
+  },
+  {
+    "kind": "legit",
+    "check": "The client leaves the checkout and opens it again",
+    "result": "WORKS",
+    "evidence": "HTTP 200, the reply holds 'amount=245000&'"
+  }
+]

@@ -9,6 +9,8 @@ the cases in between:
     refuse    {(method, table): (status, body)}: the reply to a request that the access rules would
               have allowed, for a failure that is not about who is asking (a NOT NULL column left out,
               a row other rows still point at)
+    functions {name: function(fake, body, headers) -> (status, reply)}: what answers payment messages
+    replies   {path: function(fake, who, body) -> (status, reply)}: the app's own addresses
 
 Real access rules are tested against a real local Supabase, not here.
 """
@@ -26,12 +28,15 @@ class FakeSupabase:
     url = "http://127.0.0.1:54321"
 
     def __init__(self, open_to_all: bool = True, rpc: dict | None = None, open_to: tuple[str, ...] = (),
-                 missing: tuple[str, ...] = (), refuse: dict | None = None):
+                 missing: tuple[str, ...] = (), refuse: dict | None = None, functions: dict | None = None,
+                 replies: dict | None = None):
         self.open = open_to_all
         self.rpc = rpc or {}
         self.open_to = open_to
         self.missing = set(missing)
         self.refuse = refuse or {}
+        self.functions = functions or {}
+        self.replies = replies or {}
         self.tables: dict[str, list[dict]] = {}
         self.files: dict[str, bytes] = {}
         self.users: dict[str, dict] = {}
@@ -47,6 +52,17 @@ class FakeSupabase:
     def admin(self, method, path, body=None, extra=None):
         return self.call(method, path, body, key=SERVICE, extra=extra)
 
+    def deliver(self, function, body, headers):
+        self.calls.append(("provider", "POST", f"/functions/v1/{function}"))
+        if function not in self.functions:
+            return 404, {"message": "Function not found"}
+        return self.functions[function](self, body, headers)
+
+    def request(self, method, path, body, token):
+        who = token or "visitor"
+        self.calls.append((who, method, path))
+        return self.replies[path](self, who, body) if path in self.replies else (404, {"message": "Not found"})
+
     def sign_in(self, email):
         return f"token-of-{email}-{next(self._ids)}"
 
@@ -56,7 +72,8 @@ class FakeSupabase:
     def _route(self, method, path, body, who, extra):
         parts = urlsplit(path)
         if parts.path == "/auth/v1/admin/users":
-            user = {"id": f"user-{next(self._ids)}", "email": body["email"]}
+            user = {"id": f"user-{next(self._ids)}", "email": body["email"],
+                    "app_metadata": body.get("app_metadata", {})}
             self.users[user["id"]] = user
             # The sample's sign-up trigger makes a profile row for every new user.
             self.tables.setdefault("profiles", []).append(

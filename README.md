@@ -4,7 +4,9 @@ Railo's audit-and-fix service for apps built on Supabase with AI app builders (L
 or by hand: the checker, a deliberately insecure sample app, its fixed version, and the sample report.
 
 - `REPORT.md` — the sample audit, written for clients: 13 findings, 8 of 8 attacks working before the
-  fixes, 0 of 8 after, and normal use unchanged.
+  fixes, 0 of 8 after, and normal use unchanged. It describes TripNest as it was on 13 November 2026
+  (commit `5f65296`), before payments were added. On `sample/` as it is now the checker reports 14: the new one
+  is the payment webhook, which believes any message.
 - `checker/supabase_audit.py` — static checker, standard library only. `python checker/supabase_audit.py <project>`.
   Rules SB001–SB012: RLS off, open policies, writes as anyone, privileged columns users can edit,
   metadata-based admin checks, security-definer functions, public buckets, service-role keys in
@@ -13,10 +15,19 @@ or by hand: the checker, a deliberately insecure sample app, its fixed version, 
 - `kit/` — the tools that turn an audit into proof (below). Standard library only, Python 3.11 or newer.
 - `jobs/tripnest.toml` — the sample's job file: the test people, the rows to seed, the attacks, the
   normal-use checks and the report wording.
+- `jobs/tripnest-payments.toml` — the payment checks: forged, altered, old, repeated and underpaid messages
+  to the webhook, and people marking a booking as paid themselves. Results in `before-payments.json` and
+  `after-payments.json`, 28 December 2026: 16 of 16 attacks working before the fixes, 0 of 16 after, normal
+  use 6 of 6 both times.
+- `jobs/tripnest-functions.toml` — the booking export and opening a checkout: 9 of 9 attacks working before
+  the fixes, 0 of 9 after, normal use 3 of 3 both times (`before-functions.json`, `after-functions.json`).
+  These functions ran on Supabase's edge-runtime 1.84.1 with a stand-in in place of Stripe's API, because the
+  job reads the price from the checkout's address. With `kit copy` alone, `create-checkout` would call the
+  real Stripe and be refused, since its key is made up.
 - `sample/` — TripNest, the insecure app. `sample/scripts/attack.py` is the original attack script,
   written for this app only and kept so the published results can be re-run as they were recorded.
-- `sample-fixed/` — the same app after the fixes; the only database change is
-  `supabase/migrations/20261113000002_railo_fixes.sql`.
+- `sample-fixed/` — the same app after the fixes; the database changes are
+  `supabase/migrations/20261113000002_railo_fixes.sql` and `20261228000002_payment_fixes.sql`.
 - `before.json`, `after.json`, `findings-before.json`, `findings-after.json` — recorded results.
 - `python -m pytest` runs the tests for the checker and the kit. None of them needs Docker.
 
@@ -48,6 +59,12 @@ python -m kit report jobs/tripnest.toml --findings-before findings-before.json \
   BROKEN. Before an attempt reads, changes, deletes or downloads something, the service role confirms
   it is there. If it is not, the run stops with a setup error and gives no verdict, because a blocked
   attack on nothing proves nothing.
+- A payment message (`notify`) is sent with a Stripe-style signature made from a test secret, and no key or
+  login. If a forged one does nothing, the kit sends the genuine one: only when that works is the forged one
+  BLOCKED. Copy `supabase/functions/.env.example` to `.env` first, so the local copy has the same secret.
+- `request` asks an address of the app itself, such as a server function, and judges the reply or the
+  database. With an `[app]` table the kit also tests an app that is not on Supabase; that needs a PostgREST
+  beside the test copy of its database. `kit/job.py` says how.
 - `report` builds the summary table and the findings table from the recorded results. The counts and
   the "After fix" column are computed; the plain wording of each row comes from the job file. A
   finding the job file does not mention still gets a row.
