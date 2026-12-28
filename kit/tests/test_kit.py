@@ -36,6 +36,14 @@ def test_sample_job_lists_the_recorded_checks_in_order():
     assert listed == [(r["kind"], r["check"]) for r in recorded("after.json")]
 
 
+def test_the_payments_job_lists_the_recorded_checks_in_order():
+    job = load(ROOT / "jobs" / "tripnest-payments.toml")
+    listed = [(a.kind, a.check) for a in job.attacks + job.normal]
+    for name, attacks in (("before-payments.json", "EXPOSED"), ("after-payments.json", "BLOCKED")):
+        assert listed == [(r["kind"], r["check"]) for r in recorded(name)]
+        assert {(r["kind"], r["result"]) for r in recorded(name)} == {("attack", attacks), ("legit", "WORKS")}
+
+
 def test_a_misspelt_key_is_an_error_not_a_weaker_check():
     with pytest.raises(JobError, match="unknown key"):
         parse({"attack": [{"check": "x", "as": "visitor", "read": "profiles", "expose": "email"}]})

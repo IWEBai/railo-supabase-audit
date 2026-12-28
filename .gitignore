@@ -9,4 +9,5 @@ __pycache__/
 # Client job files and copies of client apps never go in this public repository.
 jobs/*
 !jobs/tripnest.toml
+!jobs/tripnest-payments.toml
 work/

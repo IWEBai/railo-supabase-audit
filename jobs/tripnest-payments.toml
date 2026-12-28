@@ -1,0 +1,309 @@
+# TripNest payments: the messages Stripe sends when a booking is paid, and who can mark one as paid.
+#
+#   python -m kit probe jobs/tripnest-payments.toml --project sample --out before-payments.json
+#
+# Every booking costs 2,450 dollars, and each attempt has a booking of its own, because one that is already
+# paid cannot show anything. The local copy must run with the secret below: see supabase/functions/.env.example.
+# Every value here is fake.
+
+[webhooks]
+stripe-webhook = "whsec_local_copy_only"
+
+[people.ava]
+metadata = { full_name = "Ava Advisor" }
+
+[people.ben]
+metadata = { full_name = "Ben Client" }
+
+[people.dan]
+metadata = { full_name = "Dan Advisor" }
+
+[people.cara]
+metadata = { full_name = "Cara Client" }
+
+[people.mallory]
+metadata = { full_name = "Mallory Outsider" }
+
+# --------------------------------------------------------------------------- seed
+
+[[seed]]
+insert = "bookings"
+name = "unsigned"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_unsigned" }
+
+[[seed]]
+insert = "bookings"
+name = "wrong_key"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_wrong_key" }
+
+[[seed]]
+insert = "bookings"
+name = "edited"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_edited" }
+
+[[seed]]
+insert = "bookings"
+name = "old"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_old" }
+
+[[seed]]
+insert = "bookings"
+name = "repeated"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_repeated" }
+
+[[seed]]
+insert = "bookings"
+name = "underpaid"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_underpaid" }
+
+[[seed]]
+insert = "bookings"
+name = "rupees"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_rupees" }
+
+[[seed]]
+insert = "bookings"
+name = "not_cleared"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_not_cleared" }
+
+[[seed]]
+insert = "bookings"
+name = "own"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_own" }
+
+[[seed]]
+insert = "bookings"
+name = "by_visitor"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_by_visitor" }
+
+[[seed]]
+insert = "bookings"
+name = "by_stranger"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_by_stranger" }
+
+[[seed]]
+insert = "bookings"
+name = "by_other_client"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_by_other_client" }
+
+[[seed]]
+insert = "bookings"
+name = "by_other_advisor"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_by_other_advisor" }
+
+[[seed]]
+insert = "bookings"
+name = "by_client"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_by_client" }
+
+[[seed]]
+insert = "bookings"
+name = "by_advisor"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_by_advisor" }
+
+[[seed]]
+insert = "bookings"
+name = "genuine"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_genuine" }
+
+[[seed]]
+insert = "bookings"
+name = "bank"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_bank" }
+
+[[seed]]
+insert = "bookings"
+name = "other"
+values = { advisor_id = "{dan.id}", client_id = "{cara.id}", destination = "Lisbon", total_cents = 245000, stripe_session_id = "cs_other" }
+
+# --------------------------------------------------------------------------- messages to the webhook
+
+[[attack]]
+check = "An unsigned message marks a booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_unsigned", type = "checkout.session.completed", data = { object = { id = "cs_unsigned", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{unsigned.id}" } } } }
+signature = "none"
+table = "bookings"
+match = { id = "{unsigned.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "A message signed with someone else's key marks a booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_wrong_key", type = "checkout.session.completed", data = { object = { id = "cs_wrong_key", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{wrong_key.id}" } } } }
+signature = "wrong key"
+table = "bookings"
+match = { id = "{wrong_key.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "A message signed for 1 dollar and then edited to the full price marks a booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_edited", type = "checkout.session.completed", data = { object = { id = "cs_edited", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{edited.id}" } } } }
+signed_as = { "data.object.amount_total" = 100 }
+table = "bookings"
+match = { id = "{edited.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "A signed message from an hour ago is sent again and marks a booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_old", type = "checkout.session.completed", data = { object = { id = "cs_old", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{old.id}" } } } }
+signature = "old"
+table = "bookings"
+match = { id = "{old.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "The same message delivered twice is counted as two payments"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_repeated", type = "checkout.session.completed", data = { object = { id = "cs_repeated", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{repeated.id}" } } } }
+times = 2
+genuine = { paid_cents = 245000 }
+table = "bookings"
+match = { id = "{repeated.id}" }
+set = { paid_cents = 490000 }
+
+[[attack]]
+check = "A payment of 1 dollar marks a booking of 2,450 dollars as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_underpaid", type = "checkout.session.completed", data = { object = { id = "cs_underpaid", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{underpaid.id}" } } } }
+change = { "data.object.amount_total" = 100 }
+table = "bookings"
+match = { id = "{underpaid.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "A payment of 2,450 rupees marks a booking of 2,450 dollars as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_rupees", type = "checkout.session.completed", data = { object = { id = "cs_rupees", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{rupees.id}" } } } }
+change = { "data.object.currency" = "inr" }
+table = "bookings"
+match = { id = "{rupees.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "A checkout whose money has not arrived marks a booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_not_cleared", type = "checkout.session.completed", data = { object = { id = "cs_not_cleared", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{not_cleared.id}" } } } }
+change = { "data.object.payment_status" = "unpaid" }
+table = "bookings"
+match = { id = "{not_cleared.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "A payment for one booking marks another customer's booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_swapped", type = "checkout.session.completed", data = { object = { id = "cs_other", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{other.id}" } } } }
+change = { "data.object.id" = "cs_own" }
+table = "bookings"
+match = { id = "{other.id}" }
+set = { payment_status = "paid" }
+
+# --------------------------------------------------------------------------- without any payment message
+
+[[attack]]
+check = "Visitor marks a booking as paid"
+as = "visitor"
+update = "bookings"
+match = { id = "{by_visitor.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "Stranger marks a booking as paid"
+as = "mallory"
+update = "bookings"
+match = { id = "{by_stranger.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "Another client marks this client's booking as paid"
+as = "cara"
+update = "bookings"
+match = { id = "{by_other_client.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "Another advisor marks this advisor's booking as paid"
+as = "dan"
+update = "bookings"
+match = { id = "{by_other_advisor.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "Client marks their own booking as paid"
+as = "ben"
+update = "bookings"
+match = { id = "{by_client.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "Advisor marks their own booking as paid"
+as = "ava"
+update = "bookings"
+match = { id = "{by_advisor.id}" }
+set = { payment_status = "paid" }
+
+[[attack]]
+check = "Advisor creates a booking that is already marked as paid"
+as = "ava"
+insert = "bookings"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Madeira", total_cents = 245000, payment_status = "paid" }
+
+# --------------------------------------------------------------------------- normal use
+
+[[normal_use]]
+check = "A genuine payment marks the booking as paid, once and in full"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_genuine", type = "checkout.session.completed", data = { object = { id = "cs_genuine", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{genuine.id}" } } } }
+table = "bookings"
+match = { id = "{genuine.id}" }
+set = { payment_status = "paid", paid_cents = 245000 }
+
+[[normal_use]]
+check = "A bank payment that clears later marks the booking as paid"
+as = "visitor"
+notify = "stripe-webhook"
+event = { id = "evt_bank", type = "checkout.session.async_payment_succeeded", data = { object = { id = "cs_bank", amount_total = 245000, currency = "usd", payment_status = "paid", metadata = { booking_id = "{bank.id}" } } } }
+table = "bookings"
+match = { id = "{bank.id}" }
+set = { payment_status = "paid" }
+
+[[normal_use]]
+check = "The client sees that their booking is paid"
+as = "ben"
+read = "bookings"
+match = { id = "{genuine.id}", payment_status = "paid" }
+select = ["payment_status"]
+rows = 1
+
+[[normal_use]]
+check = "The advisor sees that the booking is paid"
+as = "ava"
+read = "bookings"
+match = { id = "{genuine.id}", payment_status = "paid" }
+select = ["payment_status"]
+rows = 1
+
+[[normal_use]]
+check = "The advisor changes the destination of their own booking"
+as = "ava"
+update = "bookings"
+match = { id = "{by_advisor.id}" }
+set = { destination = "Porto" }
+
+[[normal_use]]
+check = "The advisor creates a booking"
+as = "ava"
+insert = "bookings"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Azores", total_cents = 90000 }

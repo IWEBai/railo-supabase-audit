@@ -9,6 +9,7 @@ the cases in between:
     refuse    {(method, table): (status, body)}: the reply to a request that the access rules would
               have allowed, for a failure that is not about who is asking (a NOT NULL column left out,
               a row other rows still point at)
+    functions {name: function(fake, body, headers) -> (status, reply)}: the app's server functions
 
 Real access rules are tested against a real local Supabase, not here.
 """
@@ -26,12 +27,13 @@ class FakeSupabase:
     url = "http://127.0.0.1:54321"
 
     def __init__(self, open_to_all: bool = True, rpc: dict | None = None, open_to: tuple[str, ...] = (),
-                 missing: tuple[str, ...] = (), refuse: dict | None = None):
+                 missing: tuple[str, ...] = (), refuse: dict | None = None, functions: dict | None = None):
         self.open = open_to_all
         self.rpc = rpc or {}
         self.open_to = open_to
         self.missing = set(missing)
         self.refuse = refuse or {}
+        self.functions = functions or {}
         self.tables: dict[str, list[dict]] = {}
         self.files: dict[str, bytes] = {}
         self.users: dict[str, dict] = {}
@@ -46,6 +48,12 @@ class FakeSupabase:
 
     def admin(self, method, path, body=None, extra=None):
         return self.call(method, path, body, key=SERVICE, extra=extra)
+
+    def deliver(self, function, body, headers):
+        self.calls.append(("provider", "POST", f"/functions/v1/{function}"))
+        if function not in self.functions:
+            return 404, {"message": "Function not found"}
+        return self.functions[function](self, body, headers)
 
     def sign_in(self, email):
         return f"token-of-{email}-{next(self._ids)}"
