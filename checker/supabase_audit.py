@@ -543,6 +543,14 @@ def check_code(project: Path) -> list[Finding]:
     return out
 
 
+# A payment provider cannot log in, so its webhook must run without one and check the message's signature.
+COMMENT = re.compile(r"/\*.*?\*/|(?<!:)//[^\n]*", re.DOTALL)
+SIGNATURE_CHECK = re.compile(
+    r"\bconstructEvent(?:Async)?\(|\bwebhooks\.unmarshal\("  # Stripe, Paddle
+    r"|\bnew Webhook\([^)]*\)(?=[\s\S]*\.verify\()"  # Svix and Standard Webhooks
+    r"|\bcrypto\.subtle\.verify\(|\btimingSafeEqual\(|\bcreateHmac\(")  # written by hand
+
+
 def check_functions(project: Path) -> list[Finding]:
     out: list[Finding] = []
     cfg = project / "supabase" / "config.toml"
@@ -555,11 +563,24 @@ def check_functions(project: Path) -> list[Finding]:
             continue
         line = text[: m.start()].count("\n") + 1
         src = project / "supabase" / "functions" / name / "index.ts"
-        body = src.read_text(encoding="utf-8", errors="replace") if src.is_file() else ""
+        body = COMMENT.sub("", src.read_text(encoding="utf-8", errors="replace")) if src.is_file() else ""
+        is_webhook = "webhook" in name or re.search(r"['\"][\w-]+-signature['\"]", body, re.IGNORECASE)
+        if is_webhook and SIGNATURE_CHECK.search(body):
+            continue
         uses_service = "SERVICE_ROLE" in body
         checks_auth = re.search(r"headers\.get\(\s*['\"]authorization['\"]", body, re.IGNORECASE) or \
             re.search(r"auth\.getUser\(", body)
         sev = "critical" if uses_service and not checks_auth else "medium"
+        if is_webhook and body:
+            out.append(Finding(
+                "SB012", sev, f"Webhook `{name}` does not check who sent the message: no signature check found",
+                f"supabase/config.toml:{line}",
+                "Anyone on the internet can send it a made-up message, for example that a booking was paid"
+                + (", and it acts on it with the service-role key." if sev == "critical" else "."),
+                "Check the provider's signature on the exact request body before using anything in it, with "
+                "`stripe.webhooks.constructEventAsync()` for Stripe. Leave `verify_jwt = false`: the provider cannot log in.",
+            ))
+            continue
         out.append(Finding(
             "SB012", sev, f"Edge function `{name}` accepts calls without a login",
             f"supabase/config.toml:{line}",

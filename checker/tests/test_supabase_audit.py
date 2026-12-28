@@ -93,3 +93,48 @@ def test_anon_jwt_is_not_flagged(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "client.ts").write_text(f'const k = "eyJhbGciOiJIUzI1NiJ9.{payload}.c2lnbmF0dXJlLXZhbHVl";')
     assert sa.audit(tmp_path) == []
+
+
+def _function(tmp_path, body: str, name: str = "stripe-webhook") -> list[sa.Finding]:
+    folder = tmp_path / "supabase" / "functions" / name
+    folder.mkdir(parents=True)
+    (folder / "index.ts").write_text(body, encoding="utf-8")
+    (tmp_path / "supabase" / "config.toml").write_text(f"[functions.{name}]\nverify_jwt = false\n", encoding="utf-8")
+    return sa.check_functions(tmp_path)
+
+
+SERVICE = 'const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");\n'
+
+
+@pytest.mark.parametrize("check", [
+    'const event = await stripe.webhooks.constructEventAsync(body, req.headers.get("stripe-signature"), secret);',
+    'const event = stripe.webhooks.constructEvent(body, sig, secret);',
+    'const sent = req.headers.get("Stripe-Signature");\nconst ok = await crypto.subtle.verify("HMAC", k, sig, text);',
+    'const event = new Webhook(secret).verify(body, Object.fromEntries(req.headers));',         # Svix, Standard Webhooks
+    'const event = await paddle.webhooks.unmarshal(body, secret, req.headers.get("paddle-signature"));',
+    'const want = createHmac("sha256", secret).update(body).digest("hex");\nif (want !== sent) return no();',
+])
+def test_a_webhook_that_checks_the_signature_needs_no_login(tmp_path, check):
+    # A payment provider cannot log in: `verify_jwt = false` is right when the signature is checked instead.
+    assert _function(tmp_path, SERVICE + check) == []
+
+
+@pytest.mark.parametrize("body", [
+    SERVICE + "const event = await req.json();",
+    SERVICE + 'const sig = req.headers.get("stripe-signature"); // TODO: check it\nconst event = await req.json();',
+    SERVICE + "// const event = stripe.webhooks.constructEvent(body, sig, secret);\nconst event = await req.json();",
+])
+def test_a_webhook_that_does_not_check_the_signature_is_told_to_check_it_not_to_require_a_login(tmp_path, body):
+    [f] = _function(tmp_path, body)
+    assert (f.id, f.severity) == ("SB012", "critical")
+    assert "signature" in f.title and "signature" in f.fix and "Remove `verify_jwt" not in f.fix
+
+
+def test_a_new_webhook_object_that_is_never_asked_to_verify_is_not_a_check(tmp_path):
+    body = SERVICE + "const wh = new Webhook(secret);\nconst event = await req.json();"
+    assert [f.id for f in _function(tmp_path, body)] == ["SB012"]
+
+
+def test_a_function_that_is_not_a_webhook_keeps_the_login_advice(tmp_path):
+    [f] = _function(tmp_path, SERVICE, name="export-bookings")
+    assert "without a login" in f.title and "Remove `verify_jwt = false`" in f.fix
