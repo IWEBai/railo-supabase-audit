@@ -6,6 +6,9 @@ mistakes in it include ones that Supabase's own documentation warns about: a tab
 security, an access rule that trusts data users can edit, a service-role key in frontend code and a
 public storage bucket. No real person's data was used; every name, email and passport number is fake.
 
+This report covers the app as it was that day (commit `5f65296`). Card payments were added on 28 December
+2026, so the checker now reports 14 findings on `sample/`, not 13. The payment tests are in the `README.md`.
+
 ## Summary
 
 TripNest lets travel advisors keep bookings for their clients, message them and store passport scans.

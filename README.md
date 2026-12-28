@@ -5,7 +5,8 @@ or by hand: the checker, a deliberately insecure sample app, its fixed version, 
 
 - `REPORT.md` — the sample audit, written for clients: 13 findings, 8 of 8 attacks working before the
   fixes, 0 of 8 after, and normal use unchanged. It describes TripNest as it was on 13 November 2026
-  (commit `5f65296`), before payments were added.
+  (commit `5f65296`), before payments were added. On `sample/` as it is now the checker reports 14: the new one
+  is the payment webhook, which believes any message.
 - `checker/supabase_audit.py` — static checker, standard library only. `python checker/supabase_audit.py <project>`.
   Rules SB001–SB012: RLS off, open policies, writes as anyone, privileged columns users can edit,
   metadata-based admin checks, security-definer functions, public buckets, service-role keys in
