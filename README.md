@@ -5,7 +5,7 @@ or by hand: the checker, a deliberately insecure sample app, its fixed version, 
 
 - `REPORT.md` — the sample audit, written for clients: 13 findings, 8 of 8 attacks working before the
   fixes, 0 of 8 after, and normal use unchanged. It describes TripNest as it was on 13 November 2026
-  (commit `5f65296`), before the payment webhook was added.
+  (commit `5f65296`), before payments were added.
 - `checker/supabase_audit.py` — static checker, standard library only. `python checker/supabase_audit.py <project>`.
   Rules SB001–SB012: RLS off, open policies, writes as anyone, privileged columns users can edit,
   metadata-based admin checks, security-definer functions, public buckets, service-role keys in
@@ -18,6 +18,11 @@ or by hand: the checker, a deliberately insecure sample app, its fixed version, 
   to the webhook, and people marking a booking as paid themselves. Results in `before-payments.json` and
   `after-payments.json`, 28 December 2026: 16 of 16 attacks working before the fixes, 0 of 16 after, normal
   use 6 of 6 both times.
+- `jobs/tripnest-functions.toml` — the booking export and opening a checkout: 9 of 9 attacks working before
+  the fixes, 0 of 9 after, normal use 3 of 3 both times (`before-functions.json`, `after-functions.json`).
+  These functions ran on Supabase's edge-runtime 1.84.1 with a stand-in in place of Stripe's API, because the
+  job reads the price from the checkout's address. With `kit copy` alone, `create-checkout` would call the
+  real Stripe and be refused, since its key is made up.
 - `sample/` — TripNest, the insecure app. `sample/scripts/attack.py` is the original attack script,
   written for this app only and kept so the published results can be re-run as they were recorded.
 - `sample-fixed/` — the same app after the fixes; the database changes are
@@ -56,6 +61,9 @@ python -m kit report jobs/tripnest.toml --findings-before findings-before.json \
 - A payment message (`notify`) is sent with a Stripe-style signature made from a test secret, and no key or
   login. If a forged one does nothing, the kit sends the genuine one: only when that works is the forged one
   BLOCKED. Copy `supabase/functions/.env.example` to `.env` first, so the local copy has the same secret.
+- `request` asks an address of the app itself, such as a server function, and judges the reply or the
+  database. With an `[app]` table the kit also tests an app that is not on Supabase; that needs a PostgREST
+  beside the test copy of its database. `kit/job.py` says how.
 - `report` builds the summary table and the findings table from the recorded results. The counts and
   the "After fix" column are computed; the plain wording of each row comes from the job file. A
   finding the job file does not mention still gets a row.

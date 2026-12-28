@@ -10,4 +10,5 @@ __pycache__/
 jobs/*
 !jobs/tripnest.toml
 !jobs/tripnest-payments.toml
+!jobs/tripnest-functions.toml
 work/

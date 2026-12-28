@@ -63,10 +63,16 @@ SETTLE = 2.0  # seconds to keep looking after a payment message: some apps answe
 
 
 class Api:
-    def __init__(self, url: str, anon: str, service: str):
+    """The local copy. For an app that is not on Supabase, `app` says how people get in and `app_url` where it
+    is; `url` is then only the window used to seed rows and to look at them."""
+
+    def __init__(self, url: str, anon: str, service: str, app: dict | None = None, app_url: str = ""):
         if not is_local(url):
             raise SetupError(f"refusing to run: {url!r} is not a local Supabase")
+        if app and not is_local(app_url):
+            raise SetupError(f"refusing to run: the app at {app_url!r} is not local")
         self.url, self.anon, self.service = url.rstrip("/"), anon, service
+        self.app, self.app_url = app, app_url.rstrip("/")
 
     def call(self, method: str, path: str, body=None, token: str | None = None, key: str | None = None,
              extra: dict | None = None) -> tuple[int, Any]:
@@ -83,15 +89,30 @@ class Api:
         except urllib.error.HTTPError as e:
             return e.code, _decode(e.read())
 
+    def request(self, method: str, path: str, body, token: str | None) -> tuple[int, Any]:
+        """Ask the app itself. On Supabase that is with the public key; another app gets the login and nothing else."""
+        if not self.app:
+            return self.call(method, path, body, token=token)
+        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+        data = json.dumps(body).encode() if body is not None else None
+        return self._send(urllib.request.Request(self.app_url + path, data=data, method=method, headers=headers))
+
     def deliver(self, function: str, body: bytes, headers: dict) -> tuple[int, Any]:
-        """Send a message to a server function as an outside service does: with no key and no login."""
-        return self._send(urllib.request.Request(f"{self.url}/functions/v1/{function}", data=body, method="POST",
+        """Send a message to the app as an outside service does: with no key and no login."""
+        base = self.app_url if self.app else self.url
+        url = base + (function if function.startswith("/") else f"/functions/v1/{function}")
+        return self._send(urllib.request.Request(url, data=body, method="POST",
                                                  headers={"Content-Type": "application/json", **headers}))
 
     def admin(self, method: str, path: str, body=None, extra: dict | None = None) -> tuple[int, Any]:
+        if self.app:  # no gateway in front of PostgREST
+            path = path.removeprefix("/rest/v1")
         return self.call(method, path, body, key=self.service, extra=extra)
 
     def sign_in(self, email: str) -> str:
+        if self.app:
+            code, res = self.request(*self.app["sign_in"].split(" "), {"email": email, "password": PASSWORD}, None)
+            return _part(res, self.app["token"], f"could not sign in {email}: HTTP {code}")
         code, res = self.call("POST", "/auth/v1/token?grant_type=password", {"email": email, "password": PASSWORD})
         if code != 200:
             raise SetupError(f"could not sign in {email}: HTTP {code} {res!r}"[:200])
@@ -105,6 +126,16 @@ def _decode(raw: bytes) -> Any:
         return json.loads(raw)
     except ValueError:
         return raw.decode(errors="replace")
+
+
+def _part(res: Any, path: str, failed: str) -> Any:
+    """The value at a dotted path in a reply, or SetupError."""
+    at = res
+    for key in path.split("."):
+        at = at.get(key) if isinstance(at, dict) else None
+    if at is None:
+        raise SetupError(f"{failed}, nothing at {path!r} in {res!r}"[:300])
+    return at
 
 
 def _rows(res: Any) -> list[dict]:
@@ -151,9 +182,14 @@ def create_people(job: Job, api: Api, run_id: str) -> dict[str, dict]:
     names: dict[str, dict] = {}
     for who, person in job.people.items():
         email = f"{who}.{run_id}@example.test"
+        if job.app:
+            code, res = api.request(*job.app["sign_up"].split(" "),
+                                    {**person.get("metadata", {}), "email": email, "password": PASSWORD}, None)
+            names[who] = {"id": _part(res, job.app["id"], f"could not sign up {who}: HTTP {code}"), "email": email}
+            continue
         code, res = api.admin("POST", "/auth/v1/admin/users", {
             "email": email, "password": PASSWORD, "email_confirm": True,
-            "user_metadata": person.get("metadata", {})})
+            "user_metadata": person.get("metadata", {}), "app_metadata": person.get("app_metadata", {})})
         if code not in (200, 201):
             raise SetupError(f"could not create test person {who}: HTTP {code} {res!r}"[:200])
         names[who] = {"id": res["id"], "email": email}
@@ -310,13 +346,50 @@ def do_download(api: Api, bucket: str, opts: dict, token: str | None) -> tuple[s
     return REFUSED, f"HTTP {first}"
 
 
-def _signature(body: bytes, secret: str, how: str) -> dict:
-    """Stripe's header: a time, and an HMAC-SHA256 of that time and the exact body."""
+def do_request(api: Api, route: str, opts: dict, token: str | None) -> tuple[str, str]:
+    method, path = route.split(" ")
+    wanted = opts.get("set")
+    if wanted:
+        look, before = _before_change(api, opts["table"], opts["match"], wanted)
+    elif opts.get("gone"):
+        look = f"/rest/v1/{opts['table']}{_query(opts['match'])}"
+        before = _looked(api, opts["table"], look)
+        if not before:
+            raise NotChecked(f"no row in `{opts['table']}` matches {opts['match']}: seed it first")
+    code, res = api.request(method, path, opts.get("body"), token)
+    reply = res if isinstance(res, str) else json.dumps(res, separators=(",", ":"), ensure_ascii=False)
+    if wanted:
+        after = _rows(api.admin("GET", look)[1])
+        shown = _now(after, wanted)
+        if _holding(after, wanted) > _holding(before, wanted):
+            return DONE, f"HTTP {code}, {shown}"
+        shown = f"{_why(code, res)}, {shown}"
+    elif opts.get("gone"):
+        if len(_rows(api.admin("GET", look)[1])) < len(before):
+            return DONE, f"HTTP {code}, row deleted"
+        shown = f"{_why(code, res)}, row still there"
+    elif opts["returns"] in reply:
+        shown = f"HTTP {code}, the reply holds {opts['returns']!r}"
+        return (DONE if _went_through(code) else UNCLEAR), shown
+    else:
+        shown = f"{_why(code, res)}; the reply does not hold {opts['returns']!r}"
+    if _refusal(code, res):
+        return REFUSED, _why(code, res)
+    if opts.get("instead", "") and opts["instead"] in reply:
+        return REFUSED, f"HTTP {code}, the reply holds {opts['instead']!r}"
+    return UNCLEAR, shown
+
+
+def _signature(body: bytes, secret: str, how: str, provider: str = "stripe") -> dict:
+    """The provider's header: a time, and an HMAC-SHA256 of that time and the exact body."""
     if how == "none":
         return {}
     stamp = str(int(time.time()) - (3600 if how == "old" else 0))
     key = "whsec_somebody_else" if how == "wrong key" else secret
-    made = hmac.new(key.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    between = b":" if provider == "paddle" else b"."
+    made = hmac.new(key.encode(), stamp.encode() + between + body, hashlib.sha256).hexdigest()
+    if provider == "paddle":
+        return {"Paddle-Signature": f"ts={stamp};h1={made}"}
     return {"Stripe-Signature": f"t={stamp},v1={made}"}
 
 
@@ -333,7 +406,7 @@ def do_notify(api: Api, function: str, opts: dict, token: str | None) -> tuple[s
     look, before = _before_change(api, opts["table"], opts["match"], wanted)
     body = _message(altered(opts["event"], opts.get("change", {})))
     signed = _message(altered(opts["event"], opts["signed_as"])) if "signed_as" in opts else body
-    headers = _signature(signed, opts["secret"], opts.get("signature", "valid"))
+    headers = _signature(signed, opts["secret"], opts.get("signature", "valid"), opts["provider"])
     for _ in range(opts.get("times", 1)):
         code, res = api.deliver(function, body, headers)
     until = time.monotonic() + SETTLE
@@ -360,8 +433,9 @@ def notify_attack(api: Api, function: str, opts: dict) -> tuple[str, str, str | 
         left = _rows(api.admin("GET", look)[1])
         if "genuine" in opts and _holding(left, once):
             return REFUSED, evidence, f"the genuine message: counted once, {_now(left, once)}"
-        event = {**opts["event"], "id": f"{opts['event'].get('id', 'evt')}_genuine"}
-        worked, shown = do_notify(api, function, {**{k: opts[k] for k in ("table", "match", "secret")},
+        number = "event_id" if opts["provider"] == "paddle" else "id"
+        event = {**opts["event"], number: f"{opts['event'].get(number, 'evt')}_genuine"}
+        worked, shown = do_notify(api, function, {**{k: opts[k] for k in ("table", "match", "secret", "provider")},
                                                   "event": event, "set": once}, None)
     except NotChecked as e:
         return UNCLEAR, str(e), None
@@ -372,21 +446,22 @@ def notify_attack(api: Api, function: str, opts: dict) -> tuple[str, str, str | 
 
 
 ACTIONS = {"read": do_read, "insert": do_insert, "update": do_update, "delete": do_delete,
-           "call": do_call, "download": do_download, "notify": do_notify}
+           "call": do_call, "download": do_download, "notify": do_notify, "request": do_request}
 
 
 # --------------------------------------------------------------------------- the run
 
 
-def _try(a: Attempt, api: Api, opts: dict, token: str | None) -> tuple[str, str]:
+def _try(a: Attempt, api: Api, target: str, opts: dict, token: str | None) -> tuple[str, str]:
     try:
-        return ACTIONS[a.action](api, a.target, opts, token)
+        return ACTIONS[a.action](api, target, opts, token)
     except NotChecked as e:
         return UNCLEAR, str(e)
 
 
 def attempt(a: Attempt, api: Api, names: dict[str, dict], tokens: dict[str, str]) -> dict:
     opts = fill(a.options, names)
+    target = fill(a.target, names)
 
     def token_of(who: str) -> str:
         if who not in tokens:
@@ -401,14 +476,14 @@ def attempt(a: Attempt, api: Api, names: dict[str, dict], tokens: dict[str, str]
             token = tokens[a.who] = api.sign_in(names[a.who]["email"])
     control = None
     if a.action == "notify" and a.kind == "attack":
-        status, evidence, control = notify_attack(api, a.target, opts)
+        status, evidence, control = notify_attack(api, target, opts)
     else:
-        status, evidence = _try(a, api, opts, token)
+        status, evidence = _try(a, api, target, opts, token)
     out = {"kind": a.kind, "check": a.check}
     if a.allowed and status != DONE:
         # The positive control: the same request by someone it must work for. Only then does the
         # attacker's failure say something about the access rules.
-        worked, shown = _try(a, api, opts, token_of(a.allowed))
+        worked, shown = _try(a, api, target, opts, token_of(a.allowed))
         control = f"{a.allowed}: {shown}"
         if worked == DONE:
             status = REFUSED

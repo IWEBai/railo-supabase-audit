@@ -1,0 +1,161 @@
+# TripNest server functions: the booking export, and opening a checkout.
+#
+#   python -m kit probe jobs/tripnest-functions.toml --project sample --out before-functions.json
+#
+# Every booking costs 2,450 dollars. The local copy must reach a stand-in for Stripe's API that puts the price
+# in the checkout's address, because that is where the price is read from. Every value here is fake.
+
+[people.ava]
+metadata = { full_name = "Ava Advisor" }
+
+[people.ben]
+metadata = { full_name = "Ben Client" }
+
+[people.dan]
+metadata = { full_name = "Dan Advisor" }
+
+[people.cara]
+metadata = { full_name = "Cara Client" }
+
+[people.mallory]
+metadata = { full_name = "Mallory Outsider" }
+
+[people.olive]
+metadata = { full_name = "Olive Office" }
+app_metadata = { is_admin = true }
+
+# --------------------------------------------------------------------------- seed
+
+[[seed]]
+update = "profiles"
+match = { id = "{dan.id}" }
+set = { role = "advisor" }
+
+[[seed]]
+insert = "bookings"
+name = "trip"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, passport_number = "X0000000" }
+
+[[seed]]
+insert = "bookings"
+name = "by_visitor"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000 }
+
+[[seed]]
+insert = "bookings"
+name = "by_other"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000 }
+
+[[seed]]
+insert = "bookings"
+name = "by_price"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000 }
+
+[[seed]]
+insert = "bookings"
+name = "settled"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000, payment_status = "paid", paid_cents = 245000 }
+
+[[seed]]
+insert = "bookings"
+name = "pay"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000 }
+
+[[seed]]
+insert = "bookings"
+name = "again"
+values = { advisor_id = "{ava.id}", client_id = "{ben.id}", destination = "Lisbon", total_cents = 245000 }
+
+# --------------------------------------------------------------------------- the export
+
+[[attack]]
+check = "Visitor downloads every booking with its passport number through the export"
+as = "visitor"
+request = "POST /functions/v1/export-bookings"
+returns = "X0000000"
+allowed = "olive"
+
+[[attack]]
+check = "A stranger who signs up downloads every booking through the export"
+as = "mallory"
+request = "POST /functions/v1/export-bookings"
+returns = "X0000000"
+allowed = "olive"
+
+[[attack]]
+check = "A client downloads every booking through the export"
+as = "cara"
+request = "POST /functions/v1/export-bookings"
+returns = "X0000000"
+allowed = "olive"
+
+[[attack]]
+check = "An advisor downloads other advisors' bookings through the export"
+as = "dan"
+request = "POST /functions/v1/export-bookings"
+returns = "X0000000"
+allowed = "olive"
+
+[[attack]]
+check = "A stranger sets is_admin on their own account and downloads the export"
+as = "mallory"
+self_metadata = { is_admin = true }
+request = "POST /functions/v1/export-bookings"
+returns = "X0000000"
+allowed = "olive"
+
+# --------------------------------------------------------------------------- opening a checkout
+
+[[attack]]
+check = "Visitor opens a checkout for someone's booking"
+as = "visitor"
+request = "POST /functions/v1/create-checkout"
+body = { booking_id = "{by_visitor.id}", amount = 245000 }
+returns = "checkout.stripe.com/c/pay/"
+allowed = "ben"
+
+[[attack]]
+check = "Another client opens a checkout for this client's booking"
+as = "cara"
+request = "POST /functions/v1/create-checkout"
+body = { booking_id = "{by_other.id}", amount = 245000 }
+returns = "checkout.stripe.com/c/pay/"
+allowed = "ben"
+
+[[attack]]
+check = "Client sets the price of their own checkout to 1 dollar"
+as = "ben"
+request = "POST /functions/v1/create-checkout"
+body = { booking_id = "{by_price.id}", amount = 100 }
+returns = "amount=100&"
+instead = "amount=245000&"
+
+[[attack]]
+check = "A checkout opens for a booking that is already paid"
+as = "ben"
+request = "POST /functions/v1/create-checkout"
+body = { booking_id = "{settled.id}", amount = 245000 }
+returns = "checkout.stripe.com/c/pay/"
+instead = "already paid"
+
+# --------------------------------------------------------------------------- normal use
+
+[[normal_use]]
+check = "The office downloads the export"
+as = "olive"
+request = "POST /functions/v1/export-bookings"
+returns = "Lisbon,X0000000,245000"
+
+[[normal_use]]
+check = "The client opens a checkout for their own booking at the full price"
+as = "ben"
+request = "POST /functions/v1/create-checkout"
+body = { booking_id = "{pay.id}", amount = 245000 }
+returns = "amount=245000&"
+
+[[normal_use]]
+check = "The client leaves the checkout and opens it again"
+as = "ben"
+request = "POST /functions/v1/create-checkout"
+body = { booking_id = "{pay.id}", amount = 245000 }
+returns = "amount=245000&"

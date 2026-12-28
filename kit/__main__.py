@@ -43,7 +43,12 @@ def cmd_copy(args: argparse.Namespace) -> int:
 def cmd_probe(args: argparse.Namespace) -> int:
     job = load(args.job)
     found = local.env(args.project)
-    results = probe.run(job, probe.Api(found["API_URL"], found["ANON_KEY"], found["SERVICE_ROLE_KEY"]))
+    keys = [found["API_URL"], found["ANON_KEY"], found["SERVICE_ROLE_KEY"]]
+    if job.app:
+        if not found.get("APP_URL"):
+            raise local.LocalError("the job file has [app], but the local copy did not report APP_URL, its address")
+        keys += [job.app, found["APP_URL"]]
+    results = probe.run(job, probe.Api(*keys))
     as_json = json.dumps(results, indent=2) + "\n"
     if args.out:
         args.out.write_text(as_json, encoding="utf-8", newline="\n")

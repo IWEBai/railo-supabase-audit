@@ -36,10 +36,11 @@ def test_sample_job_lists_the_recorded_checks_in_order():
     assert listed == [(r["kind"], r["check"]) for r in recorded("after.json")]
 
 
-def test_the_payments_job_lists_the_recorded_checks_in_order():
-    job = load(ROOT / "jobs" / "tripnest-payments.toml")
+@pytest.mark.parametrize("which", ["payments", "functions"])
+def test_the_december_jobs_list_the_recorded_checks_in_order(which):
+    job = load(ROOT / "jobs" / f"tripnest-{which}.toml")
     listed = [(a.kind, a.check) for a in job.attacks + job.normal]
-    for name, attacks in (("before-payments.json", "EXPOSED"), ("after-payments.json", "BLOCKED")):
+    for name, attacks in ((f"before-{which}.json", "EXPOSED"), (f"after-{which}.json", "BLOCKED")):
         assert listed == [(r["kind"], r["check"]) for r in recorded(name)]
         assert {(r["kind"], r["result"]) for r in recorded(name)} == {("attack", attacks), ("legit", "WORKS")}
 
