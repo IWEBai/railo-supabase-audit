@@ -545,7 +545,10 @@ def check_code(project: Path) -> list[Finding]:
 
 # A payment provider cannot log in, so its webhook must run without one and check the message's signature.
 COMMENT = re.compile(r"/\*.*?\*/|(?<!:)//[^\n]*", re.DOTALL)
-SIGNATURE_CHECK = re.compile(r"\bconstructEvent(?:Async)?\(|\bcrypto\.subtle\.verify\(|\btimingSafeEqual\(")
+SIGNATURE_CHECK = re.compile(
+    r"\bconstructEvent(?:Async)?\(|\bwebhooks\.unmarshal\("  # Stripe, Paddle
+    r"|\bnew Webhook\([^)]*\)(?=[\s\S]*\.verify\()"  # Svix and Standard Webhooks
+    r"|\bcrypto\.subtle\.verify\(|\btimingSafeEqual\(|\bcreateHmac\(")  # written by hand
 
 
 def check_functions(project: Path) -> list[Finding]:
